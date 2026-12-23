@@ -1815,6 +1815,7 @@ struct cp_usb *cp_usb_qnx_open(int64_t deadline_ms, int (*cancelled)(void), stru
 {
     usbd_device_instance_t in, skip, scanned;
     int requested = 0, skipping = 0, announced = 0, told_no_ncm = 0, last_err = 0, have_scanned = 0;
+    int told_enodev = 0;
     int step = 0, listed;                /* step: recover_usb's */
     int64_t skip_since = 0, scanned_at = 0, busy_since = 0;    /* busy_since: the first EBUSY of a run of them */
     if (ncm)
@@ -1847,9 +1848,14 @@ struct cp_usb *cp_usb_qnx_open(int64_t deadline_ms, int (*cancelled)(void), stru
     for (;;) {
         /* Recheck even when a configuration switch goes straight back here. */
         if (now_ms() >= deadline_ms || (cancelled && cancelled())) {
-            LOGE(TAG, busy_since ? "another driver still holds the iPhone"
-                      : requested ? "the iPhone did not come back with a CarPlay configuration"
-                                  : "no iPhone on USB");
+            /* A mode request also sets skipping, but leaves have_scanned set. */
+            if (!busy_since && told_enodev && skipping && !have_scanned && table_has(&skip))
+                LOGE(TAG, "the iPhone stopped answering on USB but io-usb still lists it: "
+                          "unplug it and plug it in again");
+            else
+                LOGE(TAG, busy_since ? "another driver still holds the iPhone"
+                          : requested ? "the iPhone did not come back with a CarPlay configuration"
+                                      : "no iPhone on USB");
             break;
         }
         if (skipping && (!table_has(&skip) || now_ms() - skip_since > 5000))
@@ -1892,7 +1898,10 @@ struct cp_usb *cp_usb_qnx_open(int64_t deadline_ms, int (*cancelled)(void), stru
                          (unsigned)dd->idVendor, (unsigned)dd->idProduct,
                          (unsigned)dd->bNumConfigurations, (unsigned)in.config);
                     if (scan_configs(q, dd->bNumConfigurations, &best) == ENODEV) {
-                        LOGW(TAG, "iPhone disappeared during descriptor scan; waiting for a new insert");
+                        if (!told_enodev) {
+                            LOGW(TAG, "the iPhone did not answer the USB descriptor request (ENODEV)");
+                            told_enodev = 1;
+                        }
                         q_put(q);
                         skip = in;
                         skipping = 1;
